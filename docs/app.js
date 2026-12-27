@@ -44,8 +44,11 @@ function zastosuj(s,{typ,d}){
  spnowy(){const x=s.sp.find(x=>klucz(x)===klucz(d)&&x.j===d.j&&x.m===d.m);x?x.q=okr(x.q+d.q):s.sp.push({...d,min:0,do:''})}
  })[typ]()}
 
-let s=null,sesja=PODGLAD?null:ls.get('sesja'),kolejka=PODGLAD?[]:ls.get('kolejka')||[],stanSieci='',wTrakcie=false,jeszcze=false,naEkranie='';
-function zmien(typ,d){const op={id:uid(),typ,d};zastosuj(s,op);if(PODGLAD)ls.set('stan',s);else{kolejka.push(op);ls.set('kolejka',kolejka);zapamietaj();sync()}}
+let s=null,sesja=PODGLAD?null:ls.get('sesja'),kolejka=PODGLAD?[]:ls.get('kolejka')||[],dziennik=PODGLAD?[]:ls.get('dziennik')||[],ostatnio=0,stanSieci='',wTrakcie=false,jeszcze=false,naEkranie='';
+function zmien(typ,d){const op={id:uid(),typ,d,kiedy:Date.now()};zastosuj(s,op);if(PODGLAD)ls.set('stan',s);else{kolejka.push(op);ls.set('kolejka',kolejka);zapamietaj();sync()}}
+// dziennik używania: wpisy czekają na najbliższą synchronizację, zwykle do 20 sekund
+function zanotuj(co,sz=''){if(PODGLAD||!sesja)return;dziennik.push({id:uid(),co,sz,kiedy:Date.now()});dziennik=dziennik.slice(-200);ls.set('dziennik',dziennik)}
+function otwarcie(){if(Date.now()-ostatnio>18e5)zanotuj('otwarcie');ostatnio=Date.now()}
 const zapamietaj=()=>ls.set('lista',{ja:s.ja,zakupy:s.zakupy,przepisy:Object.fromEntries(Object.entries(s.przepisy).map(([k,p])=>[k,{n:p.n}]))});
 async function wyslij(d){
  // text/plain: proste żądanie, bez zapytania wstępnego, którego Apps Script nie obsługuje
@@ -53,12 +56,12 @@ async function wyslij(d){
  try{const r=await fetch(USTAWIENIA.skrypt,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(d),signal:k.signal});return await r.json()}finally{clearTimeout(t)}}
 async function sync(){
  if(PODGLAD||!sesja)return;if(wTrakcie){jeszcze=true;return}
- wTrakcie=true;const wys=kolejka.slice(0,50);
+ wTrakcie=true;const wys=kolejka.slice(0,50),dz=dziennik.slice(0,50);
  try{
-  const o=await wyslij({akcja:'sync',sesja:sesja.token,zmiany:wys});
+  const o=await wyslij({akcja:'sync',sesja:sesja.token,zmiany:wys,dziennik:dz});
   if(!sesja)return;
   if(!o.ok){if(o.kod==='sesja'){wyloguj('Zaloguj się ponownie, aby kontynuować.');return}stanSieci=o.blad==='Nieznana akcja'?'Skrypt w arkuszu trzeba zaktualizować do nowej wersji.':'Arkusz zgłosił problem: '+o.blad}
-  else{const id=new Set(wys.map(x=>x.id));kolejka=kolejka.filter(x=>!id.has(x.id));ls.set('kolejka',kolejka);
+  else{const id=new Set([...wys,...dz].map(x=>x.id));dziennik=dziennik.filter(x=>!id.has(x.id));ls.set('dziennik',dziennik);kolejka=kolejka.filter(x=>!id.has(x.id));ls.set('kolejka',kolejka);
    const pierwszy=!s||s.niepelny;s=o.stan;kolejka.forEach(x=>zastosuj(s,x));zapamietaj();stanSieci='';
    if(pierwszy&&!(s.zakupy[tyg]||[]).length&&(s.zakupy[iso(dzien(t0(),7))]||[]).length)tyg=iso(dzien(t0(),7));
    if(o.bledy.length)toast('Nie zapisano: '+o.bledy.join(', '))}
@@ -68,7 +71,7 @@ async function sync(){
  // nie przerysowuj, gdy ktoś właśnie pisze
  if(!document.activeElement?.closest('form,#kom'))rysuj()}
 function wyloguj(t){sesja=null;s=null;ls.set('sesja',null);ls.set('lista',null);naEkranie='';rysuj(1);if(t)toast(t)}
-async function poLogowaniu(o){toast('Loguję…');try{const l=await wyslij({akcja:'loguj',token:o.credential});if(!l.ok)throw new Error(l.blad);sesja={token:l.sesja,osoba:l.osoba};if(ls.get('osoba')!==l.osoba){kolejka=[];ls.set('kolejka',null)}ls.set('osoba',l.osoba);ls.set('sesja',sesja);$('#toast').hidden=true;rysuj(1);sync()}catch(e){toast(e.name==='TypeError'||e.name==='AbortError'?'Brak połączenia. Spróbuj ponownie.':e.message)}}
+async function poLogowaniu(o){toast('Loguję…');try{const l=await wyslij({akcja:'loguj',token:o.credential});if(!l.ok)throw new Error(l.blad);sesja={token:l.sesja,osoba:l.osoba};if(ls.get('osoba')!==l.osoba){kolejka=dziennik=[];ls.set('kolejka',null);ls.set('dziennik',null)}ls.set('osoba',l.osoba);ls.set('sesja',sesja);$('#toast').hidden=true;ostatnio=0;otwarcie();rysuj(1);sync()}catch(e){toast(e.name==='TypeError'||e.name==='AbortError'?'Brak połączenia. Spróbuj ponownie.':e.message)}}
 function przyciskGoogle(){const g=$('#g');if(!g||!self.google?.accounts)return;google.accounts.id.initialize({client_id:USTAWIENIA.klient,callback:poLogowaniu});google.accounts.id.renderButton(g,{size:'large',shape:'pill',text:'signin_with',locale:'pl'})}
 self.gotoweGoogle=przyciskGoogle;
 
@@ -145,7 +148,7 @@ const trasa=()=>{const h=location.hash.slice(1);return h.startsWith('danie-')?['
 const logo='<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.500c3.500 0 6.700 1.200 9.200 3.600l6.900-6.900C35.900 2.400 30.500 0 24 0 14.600 0 6.500 5.400 2.600 13.200l8 6.200C12.400 13.700 17.700 9.500 24 9.500z"/><path fill="#4285F4" d="M47 24.600c0-1.600-.2-3.100-.4-4.600H24v9h12.900c-.6 3-2.200 5.500-4.800 7.200l7.700 6C44.400 38 47 31.800 47 24.600z"/><path fill="#FBBC05" d="M10.500 28.600a14.500 14.500 0 0 1 0-9.200l-8-6.200a24 24 0 0 0 0 21.600z"/><path fill="#34A853" d="M24 48c6.500 0 11.900-2.100 15.900-5.800l-7.700-6c-2.200 1.500-4.900 2.300-8.200 2.300-6.300 0-11.600-4.200-13.500-9.900l-8 6.200C6.500 42.600 14.600 48 24 48z"/></svg>';
 function rysuj(nowy){
  const zalogowany=PODGLAD?s.ja:sesja;let h;
- if(!zalogowany)h=`<main class="log" tabindex="-1"><div>${talerz({t:'ryba',c:'#f6ead2',g:'#5d9a3c'},1)}<h1>Obiady</h1><p>Co dziś jemy, co kupić i co smakowało. Wspólnie dla całej rodziny.</p>${PODGLAD?`<button class="google" id="log">${logo}Zaloguj przez Google</button><p>To podgląd z przykładowymi danymi. Przycisk wpuszcza bez podawania konta.</p>`:'<div id="g"></div>'}</div></main>`;
+ if(!zalogowany)h=`<main class="log" tabindex="-1"><div>${talerz({t:'ryba',c:'#f6ead2',g:'#5d9a3c'},1)}<h1>Obiady</h1><p>Co dziś jemy, co kupić i co smakowało. Wspólnie dla całej rodziny.</p>${PODGLAD?`<button class="google" id="log">${logo}Zaloguj przez Google</button><p>To podgląd z przykładowymi danymi. Przycisk wpuszcza bez podawania konta.</p>`:'<div id="g"></div><p>Aplikacja zapisuje w rodzinnym arkuszu, kto i z czego korzysta, żeby można było ją ulepszać.</p>'}</div></main>`;
  else if(!s)h=`<main class="log" tabindex="-1"><div>${talerz(null,1)}<p role="status">${esc(stanSieci)||'Pobieram dane z arkusza…'}</p>${stanSieci?'<button class="btn jasny" id="ponow">Spróbuj ponownie</button>':''}</div></main>`;
  else{const[w,a]=trasa(),n=braki(iso(t0())).length;
  h=`<a class="skok" href="#tresc">Przejdź do treści</a><header><div class="in"><b>Obiady</b>${PODGLAD?`<label class="kto">Podgląd jako<select id="ja">${s.osoby.map(o=>`<option value="${o}" ${o===s.ja?'selected':''}>${imie(o)}</option>`).join('')}</select></label>`:`<span class="kto">${imie(s.ja)}<button id="wyl">Wyloguj</button></span>`}</div></header>${stanSieci?`<p class="siec" role="status">${esc(stanSieci)}</p>`:''}<nav aria-label="Główna">${[['kalendarz','Kalendarz','kal'],['zakupy','Zakupy','zak'],['obecnosc','Obecność','ob'],['spizarnia','Spiżarnia','sp']].map(([h,t,i])=>`<a href="#${h}" ${h===w||(w==='danie'&&h==='kalendarz')?'aria-current="page"':''}>${svg(i)}${t}${h==='zakupy'&&n?`<i aria-label="brakuje ${n}">${n}</i>`:''}</a>`).join('')}</nav><main id="tresc" tabindex="-1">${s.niepelny&&w!=='zakupy'?'<section class="in"><h1>Brak połączenia</h1><p>Bez internetu dostępna jest tylko lista zakupów.</p></section>':widoki[w](a)}${PODGLAD?'<p class="in demo">Podgląd z przykładowymi daniami. Zmiany zostają tylko w tej przeglądarce.<button id="reset">Przywróć dane początkowe</button></p>':instalacja?'<p class="in demo"><button id="inst">Zainstaluj aplikację na tym urządzeniu</button></p>':''}</main>`}
@@ -158,7 +161,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button,a')
  if(b.className==='skok'){e.preventDefault();$('main').focus();return}
  if(b.id==='log'){s.ja='tata';ls.set('stan',s);rysuj(1);return}
  if(b.id==='reset'){s=start();s.ja='tata';ls.set('stan',s);rysuj(1);return}
- if(b.id==='wyl'){if(kolejka.length){toast('Poczekaj, aż zmiany się zapiszą, i spróbuj ponownie.');sync()}else wyloguj();return}
+ if(b.id==='wyl'){if(kolejka.length){toast('Poczekaj, aż zmiany się zapiszą, i spróbuj ponownie.');sync()}else{zanotuj('wylogowanie');wyslij({akcja:'sync',sesja:sesja.token,zmiany:[],dziennik}).catch(()=>{});dziennik=[];ls.set('dziennik',null);wyloguj()}return}
  if(b.id==='ponow'){stanSieci='';rysuj();sync();return}
  if(b.id==='inst'){const i=instalacja;instalacja=null;await i.prompt();rysuj();return}
  if(d.idz){location.hash=d.idz;return}
@@ -186,10 +189,10 @@ document.addEventListener('change',e=>{const g=e.target,d=g.dataset,t=tyg;
 document.addEventListener('submit',e=>{e.preventDefault();const v=Object.fromEntries(new FormData(e.target)),n=v.n.trim(),q=+v.q;if(!n||!(q>0))return;
  if(e.target.id==='dopisz'){zmien('dopisz',{t:tyg,id:uid(),n,q,j:v.j,dz:v.dz});toast(`${n}: dopisane do listy`);naEkranie='';rysuj();$('#dn').focus()}
  else{zmien('spnowy',{n,q,j:v.j,m:v.m});toast(`${n}: dodano do spiżarni`);document.activeElement.blur();naEkranie='';rysuj()}});
-addEventListener('hashchange',()=>rysuj(1));
+addEventListener('hashchange',()=>{rysuj(1);if(s){const[w,d]=trasa();zanotuj(w,w==='danie'?s.przepisy[s.plan[d]?.r]?.n:'')}});
 if(!PODGLAD){
- addEventListener('online',sync);document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});setInterval(()=>{if(!document.hidden)sync()},20000);
+ addEventListener('online',sync);document.addEventListener('visibilitychange',()=>{if(!document.hidden){otwarcie();sync()}else{ostatnio=Date.now();if(dziennik.length)sync()}});setInterval(()=>{if(!document.hidden)sync()},20000);
  addEventListener('beforeinstallprompt',e=>{e.preventDefault();instalacja=e;if(s&&!document.activeElement?.closest('form,#kom'))rysuj()});
  navigator.serviceWorker?.register('sw.js')}
-rysuj();sync();
+otwarcie();rysuj();sync();
 }

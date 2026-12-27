@@ -34,3 +34,5 @@ Te same zasady są w arkuszu, w zakładce Ustawienia. Obowiązują zawsze, chyba
 8. Ustaw `Status` tygodnia na „Opublikowany”.
 
 Nigdy nie wpisuj niczego w kolumnę `Status` w Spiżarni, bo jest tam formuła. Daty zapisuj jako daty. Danych z zakładki Rodzina nie kopiuj do innych zakładek ani do repozytorium.
+
+Zakładka `Dziennik` zapisuje logowania i czynności domowników (Kiedy, Kto, Czynność, Szczegóły). Służy do statystyk używania aplikacji. Skrypt tylko do niej dopisuje, więc nie zmieniaj nazwy ani kolejności kolumn.

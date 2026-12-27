@@ -17,7 +17,7 @@ function doPost(e) {
     const d = JSON.parse(e.postData.contents);
     if (d.akcja === 'loguj') return odpowiedz_(loguj_(d.token));
     const osoba = sprawdzSesje_(d.sesja);
-    if (d.akcja === 'sync') return odpowiedz_(sync_(osoba, d.zmiany));
+    if (d.akcja === 'sync') return odpowiedz_(sync_(osoba, d.zmiany, d.dziennik));
     throw new Error('Nieznana akcja');
   } catch (blad) {
     console.error(blad);
@@ -33,6 +33,7 @@ function odpowiedz_(o) {
 function loguj_(token) {
   const dane = sprawdzTokenGoogle_(token);
   const osoba = ktoTo_(dane.email);
+  zapiszLogowanie_(osoba);
   const tresc = Utilities.base64EncodeWebSafe(JSON.stringify({ email: dane.email, do: Date.now() + DNI_SESJI * 864e5 }));
   return { ok: true, osoba: osoba, sesja: tresc + '.' + podpisz_(tresc) };
 }
@@ -131,9 +132,11 @@ const DZIALY = {
 const STANY = { '': '', kupione: 'Kupione', niepotrzebne: 'Niepotrzebne' };
 const STATUSY = { '': 'Zaplanowane', ugotowane: 'Ugotowane', 'pominięte': 'Pominięte' };
 
-function sync_(osoba, zmiany) {
-  const bledy = [];
-  if (!Array.isArray(zmiany) || !zmiany.length) return { ok: true, bledy: bledy, stan: stan_(osoba) };
+function sync_(osoba, zmiany, zdarzenia) {
+  const bledy = [], wpisy = [];
+  zmiany = Array.isArray(zmiany) ? zmiany : [];
+  zdarzenia = Array.isArray(zdarzenia) ? zdarzenia : [];
+  if (!zmiany.length && !zdarzenia.length) return { ok: true, bledy: bledy, stan: stan_(osoba) };
   const blokada = LockService.getScriptLock();
   blokada.waitLock(20000); // zapisy z telefonów idą po kolei
   try {
@@ -143,18 +146,56 @@ function sync_(osoba, zmiany) {
       if (pamiec.get(klucz)) return; // ta zmiana dotarła już wcześniej
       try {
         if (!Object.prototype.hasOwnProperty.call(ZMIANY, z.typ)) throw new Error('nieznana zmiana');
-        ZMIANY[z.typ](z.d || {}, osoba);
+        const opis = ZMIANY[z.typ](z.d || {}, osoba);
+        if (opis) wpisy.push([chwila_(z.kiedy), osoba, opis[0], opis[1]]);
       } catch (b) {
         console.error(z.typ, b);
         bledy.push(b.message);
       }
       pamiec.put(klucz, '1', 21600);
     });
+    zdarzenia.slice(0, 50).forEach(function (z) {
+      const klucz = 'zm-' + String(z.id).slice(0, 80);
+      if (pamiec.get(klucz) || !Object.prototype.hasOwnProperty.call(ZDARZENIA, z.co)) return;
+      wpisy.push([chwila_(z.kiedy), osoba, ZDARZENIA[z.co], String(z.sz || '').slice(0, 100)]);
+      pamiec.put(klucz, '1', 21600);
+    });
+    dziennik_(wpisy);
     SpreadsheetApp.flush();
     return { ok: true, bledy: bledy, stan: stan_(osoba) };
   } finally { blokada.releaseLock(); }
 }
 
+// ---------- dziennik używania aplikacji (zakładka „Dziennik”) ----------
+const ZDARZENIA = {
+  otwarcie: 'Otwarcie aplikacji', kalendarz: 'Wejście: Kalendarz', danie: 'Wejście: Przepis', zakupy: 'Wejście: Zakupy',
+  obecnosc: 'Wejście: Obecność', spizarnia: 'Wejście: Spiżarnia', wylogowanie: 'Wylogowanie'
+};
+
+/** Dopisuje wiersze [kiedy, kto, czynność, szczegóły]. Błąd dziennika nigdy nie zatrzymuje aplikacji. */
+function dziennik_(wpisy) {
+  if (!wpisy.length) return;
+  try {
+    const karta = SpreadsheetApp.getActive().getSheetByName('Dziennik'), w = karta.getLastRow() + 1;
+    wpisy.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+    if (w + wpisy.length > karta.getMaxRows()) karta.insertRowsAfter(karta.getMaxRows(), 1000);
+    karta.getRange(w, 1, wpisy.length, 4).setValues(wpisy.map(function (x) { return [x[0], x[1], x[2], x[3] ? "'" + x[3] : '']; }));
+  } catch (b) { console.error('dziennik', b); }
+}
+
+function zapiszLogowanie_(osoba) {
+  const blokada = LockService.getScriptLock();
+  if (!blokada.tryLock(5000)) return;
+  try { dziennik_([[teraz_(), osoba, 'Logowanie', '']]); } finally { blokada.releaseLock(); }
+}
+
+/** Czas czynności z telefonu, bo bez internetu zmiany docierają później. */
+function chwila_(ms) {
+  const teraz = Date.now(), dobry = typeof ms === 'number' && ms > teraz - 7 * 864e5 && ms < teraz + 6e4;
+  return Utilities.formatDate(new Date(dobry ? ms : teraz), strefa_(), 'yyyy-MM-dd HH:mm:ss');
+}
+
+// Każda zmiana zwraca opis do dziennika: [czynność, szczegóły].
 const ZMIANY = {
   kupno: function (d, osoba) {
     const t = tabela_('Lista zakupów'), i = pozycja_(t, d.id), w = t.wiersze[i];
@@ -163,51 +204,61 @@ const ZMIANY = {
     t.ustaw(i, { 'Stan': nowy, 'Kto': nowy === 'Kupione' ? osoba : '', 'Kiedy': nowy ? teraz_() : '' });
     // dopisane ręcznie zapasy po zakupie trafiają do spiżarni, a po odznaczeniu z niej znikają
     if (w['Dopisane'] && DZIALY[w['Dział']] && (nowy === 'Kupione' || stary === 'Kupione')) doSpizarni_(w, nowy === 'Kupione' ? 1 : -1);
+    return ['Zakupy: ' + (nowy ? nowy.toLowerCase() : 'przywrócone na listę'), String(w['Produkt'])];
   },
   dopisz: function (d, osoba) {
     const t = tabela_('Lista zakupów'), id = tekst_(d.id, 80);
     if (t.wiersze.some(function (w) { return String(w['ID']) === id; })) return;
     t.dodaj({ 'ID': "'" + id, 'Tydzień': poniedzialek_(d.t), 'Produkt': "'" + tekst_(d.n, 60), 'Ilość': liczba_(d.q, 0.001), 'Jednostka': zTablicy_(d.j, JEDNOSTKI),
       'Dział': zTablicy_(d.dz, Object.keys(DZIALY)), 'Dopisane': osoba });
+    return ['Zakupy: dopisany produkt', d.n];
   },
   usun: function (d) {
     const t = tabela_('Lista zakupów'), i = pozycja_(t, d.id);
     if (!t.wiersze[i]['Dopisane']) throw new Error('produktu z przepisu nie można usunąć');
     t.karta.deleteRow(i + 2);
+    return ['Zakupy: usunięty produkt', String(t.wiersze[i]['Produkt'])];
   },
   status: function (d) {
     const t = tabela_('Plan tygodnia'), dzien = data_(d.d), st = zListy_(d.st, STATUSY);
     const i = t.wiersze.findIndex(function (w) { return iso_(w['Data']) === dzien; });
     if (i < 0) throw new Error('brak obiadu w planie na ' + dzien);
     t.ustaw(i, { 'Status': st });
+    return ['Obiad: ' + st.toLowerCase(), t.wiersze[i]['Danie'] + ', ' + dzien];
   },
   ocena: function (d, osoba) {
     const id = tekst_(d.r, 20), g = liczba_(d.g, 0);
     if (g > 5 || g % 1) throw new Error('nieprawidłowa ocena');
-    if (!tabela_('Przepisy').wiersze.some(function (w) { return String(w['ID']) === id; })) throw new Error('nie ma takiego przepisu');
+    const przepis = tabela_('Przepisy').wiersze.find(function (w) { return String(w['ID']) === id; });
+    if (!przepis) throw new Error('nie ma takiego przepisu');
     const t = tabela_('Oceny'), i = t.wiersze.findIndex(function (w) { return String(w['ID przepisu']) === id && w['Osoba'] === osoba; });
     const o = { 'ID przepisu': id, 'Osoba': osoba, 'Ocena': g || '', 'Komentarz': d.k ? "'" + String(d.k).trim().slice(0, 300) : '', 'Data': iso_(new Date()) };
     if (i < 0) t.dodaj(o); else t.ustaw(i, o);
+    return ['Ocena dania', przepis['Nazwa'] + ': ' + (g ? g + ' z 5' : 'bez gwiazdek') + (d.k ? ', z komentarzem' : '')];
   },
   obecnosc: function (d) {
     const dzien = data_(d.d), osoby = osoby_(), t = tabela_('Harmonogram tygodnia'), o = {};
     zTablicy_(d.o, osoby);
+    const opis = ['Obecność: zmiana', duza_(d.o) + ' ' + (d.jest ? 'je' : 'nie je') + ', ' + dzien];
     const i = t.wiersze.findIndex(function (w) { return iso_(w['Data']) === dzien; });
-    if (i >= 0) { o[duza_(d.o)] = !!d.jest; t.ustaw(i, o); return; }
+    if (i >= 0) { o[duza_(d.o)] = !!d.jest; t.ustaw(i, o); return opis; }
     osoby.forEach(function (x) { o[duza_(x)] = x === d.o ? !!d.jest : (Array.isArray(d.je) && d.je.indexOf(x) >= 0); });
     o['Data'] = dzien;
     o['Dzień'] = nazwaDnia_(dzien);
     t.dodaj(o);
+    return opis;
   },
   sp: function (d) {
     const t = tabela_('Spiżarnia'), i = wSpizarni_(t, d);
     if (i < 0) throw new Error('nie ma już w spiżarni: ' + d.n);
     t.ustaw(i, { 'Ilość': Math.max(0, okr_(Number(t.wiersze[i]['Ilość'] || 0) + liczba_(d.zm, -1e5))), 'Ostatnia aktualizacja': iso_(new Date()) });
+    return ['Spiżarnia: zmiana ilości', d.n + ': ' + (d.zm > 0 ? '+' : '') + String(d.zm).replace('.', ',') + ' ' + d.j];
   },
   spnowy: function (d) {
     const t = tabela_('Spiżarnia'), i = wSpizarni_(t, d), q = liczba_(d.q, 0.001), dzis = iso_(new Date());
     if (i >= 0) t.ustaw(i, { 'Ilość': okr_(Number(t.wiersze[i]['Ilość'] || 0) + q), 'Ostatnia aktualizacja': dzis });
     else t.dodaj({ 'Produkt': "'" + tekst_(d.n, 60), 'Kategoria': 'Inne', 'Miejsce': zTablicy_(d.m, MIEJSCA), 'Ilość': q, 'Jednostka': zTablicy_(d.j, JEDNOSTKI), 'Ostatnia aktualizacja': dzis });
+    return ['Spiżarnia: dodany produkt', d.n];
   }
 };
 
@@ -364,6 +415,7 @@ function sprawdzUstawienia() {
   wlasciwosc_('KLIENT_ID');
   const osoby = wlasciwosc_('DOMOWNICY').split(',').length;
   UrlFetchApp.fetch('https://www.googleapis.com/oauth2/v3/certs');
+  if (!SpreadsheetApp.getActive().getSheetByName('Dziennik')) throw new Error('Brak zakładki Dziennik');
   stan_(osoby_()[0]); // sprawdza, czy są wszystkie zakładki
   console.log('Gotowe. Domowników na liście: ' + osoby + ', arkusz: ' + SpreadsheetApp.getActive().getName());
 }

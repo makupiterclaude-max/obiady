@@ -28,5 +28,8 @@ try:
   g.goto('http://localhost:8123/#spizarnia');g.wait_for_timeout(200);g.fill('#fn','Kakao');g.evaluate("dispatchEvent(new Event('online'))");g.wait_for_timeout(700);assert g.input_value('#fn')=='Kakao';g.fill('#fq','200');g.select_option('#fj','g');g.click('#dodaj .btn');g.wait_for_timeout(700);assert any(w[0]=='Kakao' for w in karty()['Spiżarnia'])
   assert g.evaluate("navigator.serviceWorker.ready.then(()=>caches.keys())")==['obiady-1']
   g.click('#wyl');g.wait_for_selector('#gb');assert g.evaluate("localStorage.getItem('obiady-sesja')") is None
+  g.wait_for_timeout(500);d=[w[1:] for w in karty()['Dziennik'][1:]];print(d);c=[w[1] for w in d];assert all(w[0]=='tata' for w in d)
+  for x in['Logowanie','Otwarcie aplikacji','Wejście: Zakupy','Wejście: Przepis','Zakupy: kupione','Zakupy: dopisany produkt','Ocena dania','Spiżarnia: dodany produkt','Wylogowanie']:assert x in c,x
+  assert c.count('Logowanie')==1 and c.count('Wylogowanie')==1
   assert not err,err;print('całość OK')
 finally:[x.kill() for x in srv]
