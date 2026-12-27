@@ -121,11 +121,11 @@ function wlasciwosc_(n) {
 // ---------- wymiana danych z aplikacją ----------
 const JEDNOSTKI = ['szt.', 'g', 'kg', 'ml', 'l', 'opak.'];
 const MIEJSCA = ['Lodówka', 'Zamrażarka', 'Spiżarnia'];
-// dział sklepu -> [kategoria w spiżarni, miejsce]
+// dział sklepu -> [kategoria w spiżarni, miejsce]; null = produkty codzienne, których nie śledzimy w spiżarni
 const DZIALY = {
-  'Warzywa i owoce': ['Warzywa', 'Lodówka'], 'Mięso i ryby': ['Mięso', 'Lodówka'], 'Nabiał i jajka': ['Nabiał', 'Lodówka'],
-  'Pieczywo': ['Pieczywo', 'Spiżarnia'], 'Produkty suche': ['Zboża i makarony', 'Spiżarnia'],
-  'Konserwy i przyprawy': ['Konserwy i słoiki', 'Spiżarnia'], 'Mrożonki': ['Mrożonki', 'Zamrażarka'],
+  'Warzywa i owoce': null, 'Mięso i ryby': null, 'Nabiał i jajka': null, 'Pieczywo': null, 'Przyprawy i tłuszcze': null,
+  'Produkty suche': ['Zboża i makarony', 'Spiżarnia'],
+  'Konserwy i sosy': ['Konserwy i słoiki', 'Spiżarnia'], 'Mrożonki': ['Mrożonki', 'Zamrażarka'],
   'Chemia i dom': ['Inne', 'Spiżarnia'], 'Inne': ['Inne', 'Spiżarnia']
 };
 const STANY = { '': '', kupione: 'Kupione', niepotrzebne: 'Niepotrzebne' };
@@ -161,8 +161,8 @@ const ZMIANY = {
     const nowy = zListy_(d.st, STANY), stary = String(w['Stan'] || '');
     if (nowy === stary) return;
     t.ustaw(i, { 'Stan': nowy, 'Kto': nowy === 'Kupione' ? osoba : '', 'Kiedy': nowy ? teraz_() : '' });
-    // produkty dopisane ręcznie po zakupie trafiają do spiżarni, a po odznaczeniu z niej znikają
-    if (w['Dopisane'] && (nowy === 'Kupione' || stary === 'Kupione')) doSpizarni_(w, nowy === 'Kupione' ? 1 : -1);
+    // dopisane ręcznie zapasy po zakupie trafiają do spiżarni, a po odznaczeniu z niej znikają
+    if (w['Dopisane'] && DZIALY[w['Dział']] && (nowy === 'Kupione' || stary === 'Kupione')) doSpizarni_(w, nowy === 'Kupione' ? 1 : -1);
   },
   dopisz: function (d, osoba) {
     const t = tabela_('Lista zakupów'), id = tekst_(d.id, 80);
@@ -233,7 +233,7 @@ function doSpizarni_(p, znak) {
     t.ustaw(i, { 'Ilość': Math.max(0, okr_(Number(w['Ilość'] || 0) + znak * q)), 'Ostatnia aktualizacja': dzis });
     return;
   }
-  const k = DZIALY[p['Dział']] || DZIALY['Inne'];
+  const k = DZIALY[p['Dział']];
   if (znak > 0) t.dodaj({ 'Produkt': "'" + p['Produkt'], 'Kategoria': k[0], 'Miejsce': k[1], 'Ilość': p['Ilość'], 'Jednostka': p['Jednostka'], 'Ostatnia aktualizacja': dzis });
 }
 

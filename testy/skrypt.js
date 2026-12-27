@@ -12,11 +12,13 @@ A.deepEqual({...s.plan[dz(pon,1)]},{r:'P06',nr:2,z:2,je:['mama','syn'],st:''});A
 // zakup z przepisu nie zmienia spiżarni
 o=S('kupno',{t:pon,id:'L1',st:'kupione'});A.equal(o.stan.zakupy[pon][0].kto,'tata');A.equal(o.stan.sp.length,1);
 // dopisany produkt: po zakupie do spiżarni z przeliczeniem jednostek, po odznaczeniu z powrotem
-o=S('dopisz',{t:pon,id:'w1',n:'mleko 2%',q:2,j:'l',dz:'Nabiał i jajka'},m);A.equal(o.stan.zakupy[pon].at(-1).wl,'mama');
+o=S('dopisz',{t:pon,id:'w1',n:'mleko 2%',q:2,j:'l',dz:'Inne'},m);A.equal(o.stan.zakupy[pon].at(-1).wl,'mama');
 o=S('kupno',{t:pon,id:'w1',st:'kupione'},l,'raz');A.equal(o.stan.sp[0].q,2500);A.equal(S('kupno',{t:pon,id:'w1',st:'kupione'},l,'raz').stan.sp[0].q,2500);A.equal(S('kupno',{t:pon,id:'w1',st:'kupione'}).stan.sp[0].q,2500);
 A.equal(S('kupno',{t:pon,id:'w1',st:''}).stan.sp[0].q,500);
 S('dopisz',{t:dz(pon,7),id:'w2',n:'=1+1',q:1,j:'opak.',dz:'Mrożonki'});o=S('kupno',{t:dz(pon,7),id:'w2',st:'kupione'});A.deepEqual({...o.stan.sp[1]},{n:'=1+1',q:1,j:'opak.',m:'Zamrażarka',min:0,do:''});A.equal(o.stan.zakupy[dz(pon,7)].length,1);
 A(S('usun',{t:pon,id:'L1'}).bledy.length);A.equal(S('usun',{t:pon,id:'w1'}).stan.zakupy[pon].length,2);A(S('kupno',{t:pon,id:'w1',st:'kupione'}).bledy.length);
+// produkty codzienne nie trafiają do spiżarni
+for(const dz of['Warzywa i owoce','Mięso i ryby','Nabiał i jajka','Pieczywo','Przyprawy i tłuszcze']){const id='c'+nr;S('dopisz',{t:pon,id,n:'mleko 2%',q:1,j:'l',dz});const x=S('kupno',{t:pon,id,st:'kupione'});A.equal(x.bledy.length,0);A.equal(x.stan.sp[0].q,500);A.equal(x.stan.sp.length,2);A.equal(S('kupno',{t:pon,id,st:''}).stan.sp[0].q,500);S('usun',{t:pon,id})}
 // reszta zmian
 A.equal(S('status',{d:dz(pon,2),st:'ugotowane'}).stan.plan[dz(pon,2)].st,'ugotowane');A.equal(K('Plan tygodnia')[3][9],'Ugotowane');
 S('ocena',{r:'P07',g:4,k:'dobre'});o=S('ocena',{r:'P07',g:5,k:'=x'});A.deepEqual([...o.stan.oceny.P07.tata],[5,'=x']);A.equal(K('Oceny').length,3);
