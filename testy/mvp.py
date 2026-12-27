@@ -2,7 +2,7 @@ import sys,subprocess,time
 from playwright.sync_api import sync_playwright as P
 srv=subprocess.Popen([sys.executable,'-m','http.server','8123','-d',''+__import__('os').path.dirname(__import__('os').path.abspath(__file__))+'/../docs'],stderr=subprocess.DEVNULL);time.sleep(1)
 O='/tmp/zrzuty/';import os;os.makedirs(O,exist_ok=True)
-U='http://localhost:8123/'
+U='http://localhost:8123/podglad.html'
 try:
  with P() as p:
   b=p.chromium.launch(executable_path='/usr/bin/google-chrome',args=['--no-sandbox'])
@@ -27,7 +27,14 @@ try:
   while g.locator('.pr:not(.kup):not(.nie) input').count():g.locator('.pr:not(.kup):not(.nie) input').first.click()
   assert g.locator('.alarm').count()==0 and g.locator('nav i').count()==0
   g.reload();g.wait_for_timeout(300);assert g.locator('.alarm').count()==0
-  g.click('[aria-label="Następny tydzień"]');assert g.locator('.alarm').count()==0;print('nast. pozycji',g.locator('.pr').count())
+  g.screenshot(path=O+'4b.png',full_page=True);g.click('[aria-label="Następny tydzień"]');assert g.locator('.alarm').count()==0;print('nast. pozycji',g.locator('.pr').count())
+  # własne produkty: zakup przenosi do spiżarni, odznaczenie cofa
+  g.click('[data-form]');g.fill('#dn','<i>Papier</i>');g.fill('#dq','3');g.select_option('#dj','opak.');g.select_option('#dd','Chemia i dom');g.click('#dopisz .btn');szer(g,'dopisywanie')
+  p=g.locator('.pr',has_text='<i>Papier</i>');assert 'Dopisane: Mama' in p.inner_text() or 'Dopisane: mama' in p.inner_text();p.locator('input').check();assert 'dodane do spiżarni' in g.locator('#toast').inner_text()
+  g.goto(U+'#spizarnia');g.wait_for_timeout(150);assert '3' in g.locator('.sp',has_text='<i>Papier</i>').inner_text()
+  g.goto(U+'#zakupy');g.wait_for_timeout(150);g.locator('.pr',has_text='<i>Papier</i>').locator('input').uncheck();g.locator('.pr',has_text='<i>Papier</i>').get_by_text('Usuń').click();assert g.locator('.pr',has_text='<i>Papier</i>').count()==0
+  g.click('#toast button');assert g.locator('.pr',has_text='<i>Papier</i>').count()==1
+  g.goto(U+'#spizarnia');g.wait_for_timeout(150);assert 'Skończyło' in g.locator('.sp',has_text='<i>Papier</i>').inner_text()
   g.click('nav a[href="#obecnosc"]');g.wait_for_timeout(200);szer(g,'obecnosc');c=g.locator('.ob input').nth(4);a=c.is_checked();c.click();assert g.locator('.ob input').nth(4).is_checked()!=a;g.screenshot(path=O+'5ob.png')
   g.click('nav a[href="#spizarnia"]');g.wait_for_timeout(200);szer(g,'spizarnia');g.screenshot(path=O+'6sp.png')
   k=g.locator('.sp').count();g.fill('#fn','Kasza jaglana');g.fill('#fq','400');g.click('.dodaj .btn');assert g.locator('.sp').count()==k+1

@@ -1,5 +1,5 @@
 /**
- * Obiady: próba techniczna. Sprawdza logowanie Google oraz odczyt i zapis w arkuszu.
+ * Obiady: logowanie Google oraz wymiana danych między aplikacją a arkuszem.
  * Wklej w arkuszu „Agent obiadowy – baza”: Rozszerzenia > Apps Script.
  *
  * Ustawienia projektu > Właściwości skryptu:
@@ -17,11 +17,11 @@ function doPost(e) {
     const d = JSON.parse(e.postData.contents);
     if (d.akcja === 'loguj') return odpowiedz_(loguj_(d.token));
     const osoba = sprawdzSesje_(d.sesja);
-    if (d.akcja === 'proba') return odpowiedz_(proba_(osoba));
+    if (d.akcja === 'sync') return odpowiedz_(sync_(osoba, d.zmiany));
     throw new Error('Nieznana akcja');
   } catch (blad) {
     console.error(blad);
-    return odpowiedz_({ ok: false, blad: blad.message });
+    return odpowiedz_({ ok: false, blad: blad.message, kod: blad.kod || '' });
   }
 }
 
@@ -40,16 +40,22 @@ function loguj_(token) {
 function ktoTo_(email) {
   const lista = wlasciwosc_('DOMOWNICY').split(',').map(function (x) { return x.split('=').map(function (y) { return y.trim(); }); });
   const wpis = lista.find(function (x) { return x[1] && x[1].toLowerCase() === String(email).toLowerCase(); });
-  if (!wpis) throw new Error('To konto nie należy do listy domowników');
+  if (!wpis) throw bladSesji_('To konto nie należy do listy domowników');
   return wpis[0];
 }
 
 function sprawdzSesje_(sesja) {
   const c = String(sesja || '').split('.');
-  if (c.length !== 2 || podpisz_(c[0]) !== c[1]) throw new Error('Zaloguj się ponownie');
+  if (c.length !== 2 || podpisz_(c[0]) !== c[1]) throw bladSesji_('Zaloguj się ponownie');
   const s = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(c[0])).getDataAsString());
-  if (s.do < Date.now()) throw new Error('Zaloguj się ponownie');
+  if (s.do < Date.now()) throw bladSesji_('Zaloguj się ponownie');
   return ktoTo_(s.email); // usunięcie z listy odbiera dostęp od razu
+}
+
+function bladSesji_(tekst) {
+  const b = new Error(tekst);
+  b.kod = 'sesja';
+  return b;
 }
 
 function podpisz_(tekst) {
@@ -112,25 +118,252 @@ function wlasciwosc_(n) {
   return w.trim();
 }
 
-// ---------- próba arkusza ----------
-function proba_(osoba) {
+// ---------- wymiana danych z aplikacją ----------
+const JEDNOSTKI = ['szt.', 'g', 'kg', 'ml', 'l', 'opak.'];
+const MIEJSCA = ['Lodówka', 'Zamrażarka', 'Spiżarnia'];
+// dział sklepu -> [kategoria w spiżarni, miejsce]
+const DZIALY = {
+  'Warzywa i owoce': ['Warzywa', 'Lodówka'], 'Mięso i ryby': ['Mięso', 'Lodówka'], 'Nabiał i jajka': ['Nabiał', 'Lodówka'],
+  'Pieczywo': ['Pieczywo', 'Spiżarnia'], 'Produkty suche': ['Zboża i makarony', 'Spiżarnia'],
+  'Konserwy i przyprawy': ['Konserwy i słoiki', 'Spiżarnia'], 'Mrożonki': ['Mrożonki', 'Zamrażarka'],
+  'Chemia i dom': ['Inne', 'Spiżarnia'], 'Inne': ['Inne', 'Spiżarnia']
+};
+const STANY = { '': '', kupione: 'Kupione', niepotrzebne: 'Niepotrzebne' };
+const STATUSY = { '': 'Zaplanowane', ugotowane: 'Ugotowane', 'pominięte': 'Pominięte' };
+
+function sync_(osoba, zmiany) {
+  const bledy = [];
+  if (!Array.isArray(zmiany) || !zmiany.length) return { ok: true, bledy: bledy, stan: stan_(osoba) };
   const blokada = LockService.getScriptLock();
-  blokada.waitLock(10000); // zapisy z telefonów idą po kolei
+  blokada.waitLock(20000); // zapisy z telefonów idą po kolei
   try {
-    const plik = SpreadsheetApp.getActive();
-    const karta = plik.getSheetByName('Próba') || plik.insertSheet('Próba');
-    if (karta.getLastRow() === 0) karta.appendRow(['Kiedy', 'Kto']);
-    karta.appendRow([new Date(), osoba]);
+    const pamiec = CacheService.getScriptCache();
+    zmiany.slice(0, 50).forEach(function (z) {
+      const klucz = 'zm-' + String(z.id).slice(0, 80);
+      if (pamiec.get(klucz)) return; // ta zmiana dotarła już wcześniej
+      try {
+        if (!Object.prototype.hasOwnProperty.call(ZMIANY, z.typ)) throw new Error('nieznana zmiana');
+        ZMIANY[z.typ](z.d || {}, osoba);
+      } catch (b) {
+        console.error(z.typ, b);
+        bledy.push(b.message);
+      }
+      pamiec.put(klucz, '1', 21600);
+    });
     SpreadsheetApp.flush();
-    const dni = plik.getSheetByName('Harmonogram domyślny').getDataRange().getValues().length - 1;
-    return { ok: true, osoba: osoba, zapisow: karta.getLastRow() - 1, dniWHarmonogramie: dni };
+    return { ok: true, bledy: bledy, stan: stan_(osoba) };
   } finally { blokada.releaseLock(); }
 }
+
+const ZMIANY = {
+  kupno: function (d, osoba) {
+    const t = tabela_('Lista zakupów'), i = pozycja_(t, d.id), w = t.wiersze[i];
+    const nowy = zListy_(d.st, STANY), stary = String(w['Stan'] || '');
+    if (nowy === stary) return;
+    t.ustaw(i, { 'Stan': nowy, 'Kto': nowy === 'Kupione' ? osoba : '', 'Kiedy': nowy ? teraz_() : '' });
+    // produkty dopisane ręcznie po zakupie trafiają do spiżarni, a po odznaczeniu z niej znikają
+    if (w['Dopisane'] && (nowy === 'Kupione' || stary === 'Kupione')) doSpizarni_(w, nowy === 'Kupione' ? 1 : -1);
+  },
+  dopisz: function (d, osoba) {
+    const t = tabela_('Lista zakupów'), id = tekst_(d.id, 80);
+    if (t.wiersze.some(function (w) { return String(w['ID']) === id; })) return;
+    t.dodaj({ 'ID': "'" + id, 'Tydzień': poniedzialek_(d.t), 'Produkt': "'" + tekst_(d.n, 60), 'Ilość': liczba_(d.q, 0.001), 'Jednostka': zTablicy_(d.j, JEDNOSTKI),
+      'Dział': zTablicy_(d.dz, Object.keys(DZIALY)), 'Dopisane': osoba });
+  },
+  usun: function (d) {
+    const t = tabela_('Lista zakupów'), i = pozycja_(t, d.id);
+    if (!t.wiersze[i]['Dopisane']) throw new Error('produktu z przepisu nie można usunąć');
+    t.karta.deleteRow(i + 2);
+  },
+  status: function (d) {
+    const t = tabela_('Plan tygodnia'), dzien = data_(d.d), st = zListy_(d.st, STATUSY);
+    const i = t.wiersze.findIndex(function (w) { return iso_(w['Data']) === dzien; });
+    if (i < 0) throw new Error('brak obiadu w planie na ' + dzien);
+    t.ustaw(i, { 'Status': st });
+  },
+  ocena: function (d, osoba) {
+    const id = tekst_(d.r, 20), g = liczba_(d.g, 0);
+    if (g > 5 || g % 1) throw new Error('nieprawidłowa ocena');
+    if (!tabela_('Przepisy').wiersze.some(function (w) { return String(w['ID']) === id; })) throw new Error('nie ma takiego przepisu');
+    const t = tabela_('Oceny'), i = t.wiersze.findIndex(function (w) { return String(w['ID przepisu']) === id && w['Osoba'] === osoba; });
+    const o = { 'ID przepisu': id, 'Osoba': osoba, 'Ocena': g || '', 'Komentarz': d.k ? "'" + String(d.k).trim().slice(0, 300) : '', 'Data': iso_(new Date()) };
+    if (i < 0) t.dodaj(o); else t.ustaw(i, o);
+  },
+  obecnosc: function (d) {
+    const dzien = data_(d.d), osoby = osoby_(), t = tabela_('Harmonogram tygodnia'), o = {};
+    zTablicy_(d.o, osoby);
+    const i = t.wiersze.findIndex(function (w) { return iso_(w['Data']) === dzien; });
+    if (i >= 0) { o[duza_(d.o)] = !!d.jest; t.ustaw(i, o); return; }
+    osoby.forEach(function (x) { o[duza_(x)] = x === d.o ? !!d.jest : (Array.isArray(d.je) && d.je.indexOf(x) >= 0); });
+    o['Data'] = dzien;
+    o['Dzień'] = nazwaDnia_(dzien);
+    t.dodaj(o);
+  },
+  sp: function (d) {
+    const t = tabela_('Spiżarnia'), i = wSpizarni_(t, d);
+    if (i < 0) throw new Error('nie ma już w spiżarni: ' + d.n);
+    t.ustaw(i, { 'Ilość': Math.max(0, okr_(Number(t.wiersze[i]['Ilość'] || 0) + liczba_(d.zm, -1e5))), 'Ostatnia aktualizacja': iso_(new Date()) });
+  },
+  spnowy: function (d) {
+    const t = tabela_('Spiżarnia'), i = wSpizarni_(t, d), q = liczba_(d.q, 0.001), dzis = iso_(new Date());
+    if (i >= 0) t.ustaw(i, { 'Ilość': okr_(Number(t.wiersze[i]['Ilość'] || 0) + q), 'Ostatnia aktualizacja': dzis });
+    else t.dodaj({ 'Produkt': "'" + tekst_(d.n, 60), 'Kategoria': 'Inne', 'Miejsce': zTablicy_(d.m, MIEJSCA), 'Ilość': q, 'Jednostka': zTablicy_(d.j, JEDNOSTKI), 'Ostatnia aktualizacja': dzis });
+  }
+};
+
+function pozycja_(t, id) {
+  const i = t.wiersze.findIndex(function (w) { return w['ID'] !== '' && String(w['ID']) === String(id); });
+  if (i < 0) throw new Error('tego produktu nie ma już na liście');
+  return i;
+}
+
+function wSpizarni_(t, d) {
+  return t.wiersze.findIndex(function (w) {
+    return maly_(w['Produkt']) === maly_(d.n) && String(w['Jednostka']) === String(d.j) && String(w['Miejsce']) === String(d.m);
+  });
+}
+
+function doSpizarni_(p, znak) {
+  const t = tabela_('Spiżarnia'), dzis = iso_(new Date());
+  for (let i = 0; i < t.wiersze.length; i++) {
+    const w = t.wiersze[i];
+    if (maly_(w['Produkt']) !== maly_(p['Produkt'])) continue;
+    const q = przelicz_(Number(p['Ilość']), p['Jednostka'], w['Jednostka']);
+    if (q === null) continue;
+    t.ustaw(i, { 'Ilość': Math.max(0, okr_(Number(w['Ilość'] || 0) + znak * q)), 'Ostatnia aktualizacja': dzis });
+    return;
+  }
+  const k = DZIALY[p['Dział']] || DZIALY['Inne'];
+  if (znak > 0) t.dodaj({ 'Produkt': "'" + p['Produkt'], 'Kategoria': k[0], 'Miejsce': k[1], 'Ilość': p['Ilość'], 'Jednostka': p['Jednostka'], 'Ostatnia aktualizacja': dzis });
+}
+
+function przelicz_(q, z, na) {
+  if (z === na) return q;
+  const m = { 'g>kg': 0.001, 'kg>g': 1000, 'ml>l': 0.001, 'l>ml': 1000 }[z + '>' + na];
+  return m ? q * m : null;
+}
+
+/** Dane dla aplikacji. Zakładka „Rodzina” z informacjami o zdrowiu nigdy nie jest tu czytana. */
+function stan_(osoba) {
+  const osoby = osoby_(), dzis = iso_(new Date()), odPlan = przesun_(dzis, -186), odZak = przesun_(poniedzialek_(dzis), -21);
+  const tygodnie = {}, plan = {}, przepisy = {}, uzyte = {}, zakupy = {}, oceny = {}, obecnosc = {};
+  tabela_('Tygodnie').wiersze.forEach(function (w) { if (w['Od'] && maly_(w['Status']) === 'opublikowany') tygodnie[iso_(w['Od'])] = true; });
+  tabela_('Plan tygodnia').wiersze.forEach(function (w) {
+    if (!w['Data'] || !w['ID przepisu']) return;
+    const d = iso_(w['Data']), r = String(w['ID przepisu']);
+    if (d < odPlan || !tygodnie[poniedzialek_(d)]) return;
+    const st = maly_(w['Status']);
+    plan[d] = { r: r, nr: Number(w['Dzień dania']) || 1, z: Number(w['Starcza na (dni)']) || 1, je: lista_(maly_(w['Kto je'])), st: st === 'zaplanowane' ? '' : st };
+    uzyte[r] = true;
+  });
+  tabela_('Przepisy').wiersze.forEach(function (w) {
+    const id = String(w['ID']);
+    if (!uzyte[id]) return;
+    const kolory = lista_(w['Kolory']);
+    przepisy[id] = {
+      n: String(w['Nazwa']), t: String(w['Typ']), c: kolor_(kolory[0], '#e3c58d'), g: kolor_(kolory[1], '#e07b2e'), min: Number(w['Czas (min)']) || 0, s: String(w['Sprzęt']), por: Number(w['Porcje']) || 1,
+      mk: ['Kcal', 'Białko (g)', 'Tłuszcz (g)', 'Węglowodany (g)'].map(function (k) { return Number(w[k]) || 0; }),
+      i: linie_(w['Składniki']).map(function (x) { const c = x.split('|').map(function (y) { return y.trim(); }); return [c[0], Number(String(c[1]).replace(',', '.')) || 0, c[2] || '']; }),
+      k: linie_(w['Przygotowanie']), foto: String(w['Zdjęcie'] || '')
+    };
+  });
+  Object.keys(plan).forEach(function (d) { if (!przepisy[plan[d].r]) delete plan[d]; });
+  tabela_('Lista zakupów').wiersze.forEach(function (w) {
+    if (!w['ID'] || !w['Tydzień']) return;
+    const t = iso_(w['Tydzień']);
+    if (t < odZak || (!tygodnie[t] && !w['Dopisane'])) return;
+    (zakupy[t] = zakupy[t] || []).push({ id: String(w['ID']), n: String(w['Produkt']), q: Number(w['Ilość']) || 0, j: String(w['Jednostka']), dz: String(w['Dział'] || 'Inne'),
+      r: lista_(w['ID przepisów']), st: maly_(w['Stan']), kto: String(w['Kto'] || ''), wl: String(w['Dopisane'] || '') });
+  });
+  tabela_('Oceny').wiersze.forEach(function (w) {
+    const r = String(w['ID przepisu']);
+    if (uzyte[r]) (oceny[r] = oceny[r] || {})[w['Osoba']] = [Number(w['Ocena']) || 0, String(w['Komentarz'] || '')];
+  });
+  const obecni = function (w) { return osoby.filter(function (o) { return w[duza_(o)] === true; }); };
+  tabela_('Harmonogram tygodnia').wiersze.forEach(function (w) { if (w['Data'] && iso_(w['Data']) >= odZak) obecnosc[iso_(w['Data'])] = obecni(w); });
+  return {
+    ja: osoba, osoby: osoby, tygodnie: Object.keys(tygodnie).sort(), plan: plan, przepisy: przepisy, zakupy: zakupy, oceny: oceny, obecnosc: obecnosc,
+    domyslnie: domyslnie_(osoby),
+    sp: tabela_('Spiżarnia').wiersze.filter(function (w) { return w['Produkt'] !== ''; }).map(function (w) {
+      return { n: String(w['Produkt']), q: Number(w['Ilość']) || 0, j: String(w['Jednostka']), m: String(w['Miejsce']), min: Number(w['Stan minimalny']) || 0, do: w['Data ważności'] ? iso_(w['Data ważności']) : '' };
+    })
+  };
+}
+
+/** Siedem list obecności, od poniedziałku do niedzieli. */
+function domyslnie_(osoby) {
+  const w = tabela_('Harmonogram domyślny').wiersze;
+  return DNI.map(function (d) {
+    const x = w.find(function (y) { return maly_(y['Dzień']) === d; });
+    return x ? osoby.filter(function (o) { return x[duza_(o)] === true || maly_(x[duza_(o)]) === 'tak'; }) : osoby;
+  });
+}
+
+// ---------- arkusz: kolumny rozpoznawane po nagłówkach, więc można zmieniać ich kolejność ----------
+function tabela_(nazwa) {
+  const karta = SpreadsheetApp.getActive().getSheetByName(nazwa);
+  if (!karta) throw new Error('Brak zakładki ' + nazwa);
+  const dane = karta.getDataRange().getValues(), naglowki = dane[0].map(function (x) { return String(x).trim(); });
+  const kolumna = function (k) {
+    const i = naglowki.indexOf(k);
+    if (i < 0) throw new Error('W zakładce ' + nazwa + ' brakuje kolumny ' + k);
+    return i + 1;
+  };
+  const zapisz = function (wiersz, o) { Object.keys(o).forEach(function (k) { karta.getRange(wiersz, kolumna(k)).setValue(o[k]); }); };
+  return {
+    karta: karta,
+    wiersze: dane.slice(1).map(function (w) { const o = {}; naglowki.forEach(function (n, i) { o[n] = w[i]; }); return o; }),
+    ustaw: function (i, o) { zapisz(i + 2, o); },
+    // pierwszy wiersz z pustą pierwszą kolumną; getLastRow myli się przez pola wyboru i formuły
+    dodaj: function (o) {
+      let w = dane.findIndex(function (x, i) { return i > 0 && x[0] === ''; }) + 1;
+      if (!w) { w = dane.length + 1; if (w > karta.getMaxRows()) karta.insertRowsAfter(karta.getMaxRows(), 50); }
+      zapisz(w, o);
+    }
+  };
+}
+
+const DNI = ['poniedziałek', 'wtorek', 'środa', 'czwartek', 'piątek', 'sobota', 'niedziela'];
+function osoby_() { return wlasciwosc_('DOMOWNICY').split(',').map(function (x) { return x.split('=')[0].trim().toLowerCase(); }); }
+function maly_(x) { return String(x === undefined || x === null ? '' : x).trim().toLowerCase(); }
+function duza_(x) { return x.charAt(0).toUpperCase() + x.slice(1); }
+function lista_(x) { return String(x || '').split(',').map(function (y) { return y.trim(); }).filter(String); }
+function linie_(x) { return String(x || '').split('\n').map(function (y) { return y.trim(); }).filter(String); }
+function kolor_(x, inny) { return /^#[0-9a-f]{6}$/i.test(x || '') ? x : inny; }
+function okr_(x) { return Math.round(x * 1000) / 1000; }
+function strefa_() { return SpreadsheetApp.getActive().getSpreadsheetTimeZone(); }
+function teraz_() { return Utilities.formatDate(new Date(), strefa_(), 'yyyy-MM-dd HH:mm:ss'); }
+function iso_(d) {
+  if (Object.prototype.toString.call(d) === '[object Date]') return Utilities.formatDate(d, strefa_(), 'yyyy-MM-dd');
+  const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(String(d).trim());
+  return m ? m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2) : String(d).slice(0, 10);
+}
+function przesun_(d, n) { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
+function nrDnia_(d) { return (new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7; }
+function poniedzialek_(d) { return przesun_(data_(d), -nrDnia_(d)); }
+function nazwaDnia_(d) { return duza_(DNI[nrDnia_(d)]); }
+
+function data_(x) {
+  if (!/^20\d\d-\d\d-\d\d$/.test(x) || isNaN(new Date(x + 'T12:00:00Z'))) throw new Error('nieprawidłowa data');
+  return x;
+}
+function tekst_(x, max) {
+  const t = String(x || '').trim();
+  if (!t || t.length > max) throw new Error('nieprawidłowy tekst');
+  return t;
+}
+function liczba_(x, min) {
+  if (typeof x !== 'number' || !isFinite(x) || x < min || x > 99999) throw new Error('nieprawidłowa liczba');
+  return x;
+}
+function zTablicy_(x, t) { if (t.indexOf(x) < 0) throw new Error('nieprawidłowa wartość'); return x; }
+function zListy_(x, o) { if (!Object.prototype.hasOwnProperty.call(o, x)) throw new Error('nieprawidłowa wartość'); return o[x]; }
 
 /** Uruchom raz ręcznie, aby nadać uprawnienia i sprawdzić ustawienia. */
 function sprawdzUstawienia() {
   wlasciwosc_('KLIENT_ID');
   const osoby = wlasciwosc_('DOMOWNICY').split(',').length;
   UrlFetchApp.fetch('https://www.googleapis.com/oauth2/v3/certs');
+  stan_(osoby_()[0]); // sprawdza, czy są wszystkie zakładki
   console.log('Gotowe. Domowników na liście: ' + osoby + ', arkusz: ' + SpreadsheetApp.getActive().getName());
 }

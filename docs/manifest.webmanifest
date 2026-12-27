@@ -1,0 +1,2 @@
+{"name":"Obiady","short_name":"Obiady","description":"Rodzinny kalendarz obiadów, przepisy i zakupy","lang":"pl","id":"./","start_url":"./","scope":"./","display":"standalone","background_color":"#2140a8","theme_color":"#2140a8",
+"icons":[{"src":"ikona-192.png","sizes":"192x192","type":"image/png"},{"src":"ikona-512.png","sizes":"512x512","type":"image/png"},{"src":"ikona-512-maska.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]}
