@@ -102,8 +102,8 @@ const opcje=(l,w)=>l.map(x=>`<option ${x===w?'selected':''}>${x}</option>`).join
 const widoki={
 kalendarz(){
  const d=iso(dzis()),x=s.plan[d],p=x&&s.przepisy[x.r];
- const od=pon(mies),kon=new Date(mies.getFullYear(),mies.getMonth()+1,0),ile=Math.ceil((Math.round((kon-od)/864e5)+1)/7)*7;
- const skrot=!caly&&iso(mies).slice(0,7)===d.slice(0,7)?Math.max(0,Math.round((t0()-od)/864e5)-7):0;
+ const ten=iso(mies).slice(0,7)===d.slice(0,7),od=pon(mies),kon=new Date(mies.getFullYear(),mies.getMonth()+1,0),ile=Math.max(Math.ceil((Math.round((kon-od)/864e5)+1)/7)*7,ten?Math.round((t0()-od)/864e5)+14:0); // bieżący miesiąc zawsze pokazuje też następny tydzień
+ const skrot=!caly&&ten?Math.max(0,Math.round((t0()-od)/864e5)-7):0;
  let k='';for(let i=skrot;i<ile;i++){const dd=dzien(od,i),di=iso(dd),y=s.plan[di],kl=(dd.getMonth()!==mies.getMonth()?' inny':'')+(di===d?' dzisiaj':di<d?' minal':'')+(y&&y.nr<y.z&&i%7<6&&s.plan[iso(dzien(dd,1))]?.r===y.r?' laczy':''),n=y&&danie(y.r);
   k+=y?`<button class="dz ma${kl}" data-idz="danie-${di}" aria-label="${f(dd,{weekday:'long',day:'numeric',month:'long'})}: ${n}${y.st?', '+y.st:''}${di<d?', miniony dzień':''}"><span class="kolo">${talerz(s.przepisy[y.r])}${y.st==='ugotowane'?`<span class="ptak">${svg('ok')}</span>`:''}</span><b>${dd.getDate()}</b><span class="nazwa">${n}</span></button>`
    :`<div class="dz${kl}"><span class="kolo"></span><b>${dd.getDate()}</b><span class="nazwa"></span></div>`}

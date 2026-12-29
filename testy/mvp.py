@@ -45,5 +45,7 @@ try:
   m=g.evaluate("[...document.querySelectorAll('button,nav a')].filter(e=>e.offsetParent&&e.offsetHeight<40).map(e=>e.outerHTML.slice(0,60))");print('małe cele',m)
   g=strona(1200,860);g.click('#log');szer(g,'komputer');g.screenshot(path=O+'7komp.png',full_page=True)
   g=strona(390,844,'dark');g.click('#log');g.screenshot(path=O+'8ciemny.png',full_page=True)
+  c=b.new_context(viewport={'width':390,'height':844},locale='pl-PL',timezone_id='Europe/Warsaw');c.clock.set_fixed_time('2026-12-29T14:00:00Z');g=c.new_page();g.on('pageerror',lambda e:err.append(str(e)));g.goto(U,wait_until='domcontentloaded');g.click('#log')
+  assert g.locator('[data-idz="danie-2027-01-10"]').count()==1;szer(g,'przełom roku');g.screenshot(path=O+'9rok.png',full_page=True)
   print('błędy JS',err);assert not err;print('OK')
 finally:srv.kill()
